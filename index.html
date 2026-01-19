@@ -6,19 +6,14 @@
     
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="BlockAdv">
-    <link rel="apple-touch-icon" href="icon-192.png">
-
     <meta name="theme-color" content="#F5F5DC">
-    <link rel="manifest" href="manifest.json">
-    
     <title>Block Adventure</title>
+    
     <style>
         * {
             margin: 0;
             padding: 0;
             box-sizing: border-box;
-            /* Prevent text selection and hold-to-copy on mobile */
             -webkit-touch-callout: none;
             -webkit-user-select: none;
             user-select: none;
@@ -27,10 +22,10 @@
         body {
             font-family: 'Comic Sans MS', 'Chalkboard SE', cursive;
             background: #F5F5DC;
-            overflow: hidden; /* No scrolling allowed */
-            touch-action: none; /* Disables browser gestures like swipe-back */
-            height: 100vh;
+            overflow: hidden;
+            touch-action: none; /* Critical: Stops browser scrolling */
             width: 100vw;
+            height: 100vh;
         }
         
         #game-container {
@@ -39,8 +34,6 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            /* SafeArea for iPhone X+ */
-            padding-bottom: env(safe-area-inset-bottom); 
         }
         
         #game-svg {
@@ -63,14 +56,14 @@
         }
 
         .shape-piece {
-            transition: transform 0.1s;
-            cursor: pointer;
+            transition: transform 0.1s, opacity 0.1s;
+            cursor: grab;
         }
         
-        /* Visual feedback when touching a shape in the tray */
-        .shape-piece:active {
-            transform: scale(0.9);
-            opacity: 0.6;
+        /* This class is added to the original shape while dragging */
+        .is-being-dragged {
+            opacity: 0 !important; 
+            pointer-events: none;
         }
     </style>
 </head>
@@ -81,16 +74,8 @@
     <div id="drag-layer"></div>
 
     <script>
-        // --- Service Worker Registration for PWA ---
-        if ('serviceWorker' in navigator) {
-            window.addEventListener('load', () => {
-                navigator.serviceWorker.register('sw.js')
-                    .then(reg => console.log('SW registered'))
-                    .catch(err => console.log('SW failed', err));
-            });
-        }
-
-        // --- Game Logic ---
+        // --- Configuration ---
+        const TOUCH_OFFSET_Y = 80; // Pixels to float above finger
         var colors = ['#FFD93D', '#6BCB77', '#4D96FF', '#FF6B9D', '#C77DFF'];
         
         var shapeTemplates = [
@@ -105,34 +90,32 @@
             { blocks: [[0,0], [0,1], [1,1], [2,1]], name: 'T' }
         ];
 
+        // --- State ---
         var score = 0;
-        var grid = [];
+        var grid = Array(10).fill().map(() => Array(10).fill(null));
         var gridCellsDOM = []; 
-
-        for (var i = 0; i < 10; i++) {
-            var row = [];
-            for (var j = 0; j < 10; j++) { row.push(null); }
-            grid.push(row);
-        }
-        
         var availableShapes = [];
         var draggedShape = null;
         var canPlace = false;
-        
-        // VISUAL OFFSET: How far above the finger the block floats (in pixels)
-        // This solves the precision issue by letting you see the grid under your finger
-        const TOUCH_OFFSET_Y = 80; 
 
+        // --- DOM Elements ---
         var svg = document.getElementById('game-svg');
-        var pt = svg.createSVGPoint();
+        var pt = svg.createSVGPoint(); // For coordinate math
         var dragLayer = document.getElementById('drag-layer');
+
+        // --- Initialization ---
+        function initGame() {
+            initSVG();
+            // Start with 3 shapes
+            availableShapes = [generateShape(), generateShape(), generateShape()];
+            renderShapes();
+            setupEvents();
+        }
 
         function generateShape() {
             var template = shapeTemplates[Math.floor(Math.random() * shapeTemplates.length)];
-            // Deep copy blocks
-            var newBlocks = template.blocks.map(b => [...b]);
             return {
-                blocks: newBlocks,
+                blocks: template.blocks.map(b => [...b]),
                 name: template.name,
                 color: colors[Math.floor(Math.random() * colors.length)],
                 id: Math.random()
@@ -144,6 +127,7 @@
             strokeWidth = strokeWidth || 2;
             var wobble = 1.5;
             var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            // Slight randomization for "hand-drawn" look
             var pathData = `M ${x + Math.random() * wobble} ${y + Math.random() * wobble} 
                            L ${x + width + (Math.random() - 0.5) * wobble} ${y + Math.random() * wobble} 
                            L ${x + width + (Math.random() - 0.5) * wobble} ${y + height + (Math.random() - 0.5) * wobble} 
@@ -164,12 +148,12 @@
             textEl.setAttribute('font-family', "'Comic Sans MS', 'Chalkboard SE', cursive");
             textEl.setAttribute('fill', '#2C2C2C');
             textEl.textContent = text;
-            // Simple filter reference to avoid complex redrawing
             textEl.setAttribute('filter', 'url(#crayon-texture)'); 
             return textEl;
         }
 
         function initSVG() {
+            // Setup filters and static elements
             svg.innerHTML = `
             <defs>
                 <filter id="crayon-texture" x="0%" y="0%" width="100%" height="100%">
@@ -185,7 +169,7 @@
             svg.appendChild(background);
 
             svg.appendChild(createCrayonText('score', 105, 50, 28));
-            var scoreText = createCrayonText(score.toString(), 100, 80, 24);
+            var scoreText = createCrayonText('0', 100, 80, 24);
             scoreText.id = 'score-text';
             svg.appendChild(scoreText);
 
@@ -203,9 +187,7 @@
 
         function initGridDOM() {
             var gridGroup = document.getElementById('grid-group');
-            gridGroup.innerHTML = '';
-            gridCellsDOM = [];
-
+            // Draw Border
             var border = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             border.setAttribute('x', 95);
             border.setAttribute('y', 95);
@@ -217,6 +199,8 @@
             border.setAttribute('filter', 'url(#crayon-texture)');
             gridGroup.appendChild(border);
 
+            // Draw Cells
+            gridCellsDOM = [];
             for (var y = 0; y < 10; y++) {
                 var rowDOM = [];
                 for (var x = 0; x < 10; x++) {
@@ -231,11 +215,213 @@
             }
         }
 
+        function renderShapes() {
+            var shapesGroup = document.getElementById('shapes-group');
+            shapesGroup.innerHTML = ''; // Clear current shapes
+
+            for (var idx = 0; idx < availableShapes.length; idx++) {
+                var shape = availableShapes[idx];
+                if (!shape) continue;
+
+                var shapeX = idx * 100;
+                var cellSize = 18;
+
+                var shapeGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+                shapeGroup.classList.add('shape-piece');
+                shapeGroup.dataset.index = idx; // Store index for event handler
+
+                // Invisible hit area (larger than shape) for better touch detection
+                var hitArea = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+                hitArea.setAttribute('x', shapeX - 15);
+                hitArea.setAttribute('y', -20);
+                hitArea.setAttribute('width', 110);
+                hitArea.setAttribute('height', 100);
+                hitArea.setAttribute('fill', 'transparent');
+                shapeGroup.appendChild(hitArea);
+
+                for (var b = 0; b < shape.blocks.length; b++) {
+                    var blk = shape.blocks[b];
+                    var rect = createWobblyRect(
+                        shapeX + blk[1] * cellSize, 
+                        blk[0] * cellSize, 
+                        cellSize, cellSize, 
+                        shape.color, '#2C2C2C', 2
+                    );
+                    shapeGroup.appendChild(rect);
+                }
+                shapesGroup.appendChild(shapeGroup);
+            }
+        }
+
+        // --- Interaction Logic (The Fix) ---
+
+        function setupEvents() {
+            // We use passive: false to ensure we can prevent default scrolling
+            document.addEventListener('touchstart', handleStart, { passive: false });
+            document.addEventListener('touchmove', handleMove, { passive: false });
+            document.addEventListener('touchend', handleEnd);
+            
+            // Mouse support for testing on desktop
+            document.addEventListener('mousedown', handleStart);
+            document.addEventListener('mousemove', handleMove);
+            document.addEventListener('mouseup', handleEnd);
+        }
+
+        function getClientPos(e) {
+            return {
+                x: e.touches ? e.touches[0].clientX : e.clientX,
+                y: e.touches ? e.touches[0].clientY : e.clientY
+            };
+        }
+
+        function handleStart(e) {
+            // 1. Check if we hit a shape
+            var target = e.target.closest('.shape-piece');
+            if (!target) return;
+
+            // 2. Prevent scroll immediately
+            if(e.cancelable) e.preventDefault();
+
+            var index = parseInt(target.dataset.index);
+            var shape = availableShapes[index];
+            if (!shape) return;
+
+            // 3. Set Global Drag State
+            draggedShape = {
+                blocks: JSON.parse(JSON.stringify(shape.blocks)),
+                color: shape.color,
+                sourceIndex: index,
+                element: target // Keep ref to DOM element
+            };
+
+            // 4. Hide original shape visually (CSS), but DO NOT remove from DOM
+            // This keeps the touch event stream alive
+            target.classList.add('is-being-dragged');
+
+            // 5. Create the "Floating" Visual immediately
+            var pos = getClientPos(e);
+            updateDragVisual(pos.x, pos.y);
+        }
+
+        function handleMove(e) {
+            if (!draggedShape) return;
+            if (e.cancelable) e.preventDefault();
+
+            var pos = getClientPos(e);
+
+            // 1. Move the floating visual
+            updateDragVisual(pos.x, pos.y);
+
+            // 2. Calculate offset (finger is below the shape)
+            var logicY = pos.y - TOUCH_OFFSET_Y;
+
+            // 3. Check Grid
+            var gridPos = getGridPosition(pos.x, logicY);
+            if (gridPos) {
+                canPlace = updateGridVisuals(gridPos.x, gridPos.y, draggedShape);
+            } else {
+                canPlace = updateGridVisuals(null, null, null);
+            }
+        }
+
+        function handleEnd(e) {
+            if (!draggedShape) return;
+
+            // Handle Drop
+            var pos = e.changedTouches ? 
+                      { x: e.changedTouches[0].clientX, y: e.changedTouches[0].clientY } : 
+                      { x: e.clientX, y: e.clientY };
+
+            var logicY = pos.y - TOUCH_OFFSET_Y;
+            var gridPos = getGridPosition(pos.x, logicY);
+
+            if (gridPos && canPlace) {
+                // Success: Place blocks
+                placeShape(gridPos.x, gridPos.y);
+            } else {
+                // Fail: Just show the original shape again
+                if (draggedShape.element) {
+                    draggedShape.element.classList.remove('is-being-dragged');
+                }
+            }
+
+            // Cleanup
+            draggedShape = null;
+            dragLayer.innerHTML = '';
+            updateGridVisuals(null, null, null);
+        }
+
+        function placeShape(gx, gy) {
+            for (var i = 0; i < draggedShape.blocks.length; i++) {
+                var b = draggedShape.blocks[i];
+                grid[gy + b[0]][gx + b[1]] = draggedShape.color;
+            }
+            
+            // Remove from available
+            availableShapes[draggedShape.sourceIndex] = null;
+            
+            // Update Score
+            score += draggedShape.blocks.length * 10;
+            document.getElementById('score-text').textContent = score;
+
+            // Process Board
+            checkLines();
+            
+            // Re-render the bottom tray (this permanently removes the placed shape)
+            renderShapes(); 
+        }
+
+        function updateDragVisual(x, y) {
+            dragLayer.innerHTML = '';
+            
+            var size = 100;
+            var dragSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            dragSvg.setAttribute('width', size);
+            dragSvg.setAttribute('height', size);
+            dragSvg.setAttribute('viewBox', '0 0 100 100');
+            dragSvg.style.position = 'absolute';
+            dragSvg.style.overflow = 'visible';
+            dragSvg.style.pointerEvents = 'none'; // Crucial so clicks pass through if needed
+            
+            // Position: Center X, Offset Y
+            dragSvg.style.left = (x - size/2) + 'px';
+            dragSvg.style.top = (y - size/2 - TOUCH_OFFSET_Y) + 'px';
+            
+            var g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            g.setAttribute('transform', 'scale(1.5)'); 
+            
+            for (var i = 0; i < draggedShape.blocks.length; i++) {
+                var b = draggedShape.blocks[i];
+                var rect = createWobblyRect(b[1] * 20, b[0] * 20, 20, 20, draggedShape.color, '#2C2C2C', 2);
+                g.appendChild(rect);
+            }
+            dragSvg.appendChild(g);
+            dragLayer.appendChild(dragSvg);
+        }
+
+        // --- Grid Helpers ---
+
+        function getGridPosition(screenX, screenY) {
+            pt.x = screenX;
+            pt.y = screenY;
+            var svgPos = pt.matrixTransform(svg.getScreenCTM().inverse());
+            
+            // Grid starts at 100,100, Cell 20px. 
+            // -10 aligns hit detection to center of cell
+            var x = Math.round((svgPos.x - 100 - 10) / 20);
+            var y = Math.round((svgPos.y - 100 - 10) / 20);
+            
+            if (x >= -2 && x < 12 && y >= -2 && y < 12) {
+                return { x: x, y: y };
+            }
+            return null;
+        }
+
         function updateGridVisuals(hoverX, hoverY, shape) {
             var previewCells = [];
             var isValidPlace = false;
 
-            if (shape && hoverX !== null && hoverY !== null) {
+            if (shape && hoverX !== null) {
                 isValidPlace = true;
                 for (var i = 0; i < shape.blocks.length; i++) {
                     var b = shape.blocks[i];
@@ -248,11 +434,11 @@
                 }
             }
 
+            // Efficiently update DOM attributes without recreating elements
             for (var y = 0; y < 10; y++) {
                 for (var x = 0; x < 10; x++) {
                     var cell = grid[y][x];
                     var domEl = gridCellsDOM[y][x];
-                    
                     var isPreview = previewCells.some(p => p.x === x && p.y === y);
 
                     if (cell) {
@@ -270,194 +456,29 @@
             return isValidPlace;
         }
 
-        function renderShapes() {
-            var shapesGroup = document.getElementById('shapes-group');
-            shapesGroup.innerHTML = '';
-
-            for (var idx = 0; idx < availableShapes.length; idx++) {
-                var shape = availableShapes[idx];
-                if (!shape || (draggedShape && draggedShape.sourceIndex === idx)) continue;
-
-                var shapeX = idx * 100;
-                var cellSize = 18;
-                var shapeGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-                shapeGroup.classList.add('shape-piece');
-                shapeGroup.dataset.index = idx;
-
-                // Larger hit area for touch
-                var hitArea = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-                hitArea.setAttribute('x', shapeX - 15);
-                hitArea.setAttribute('y', -20);
-                hitArea.setAttribute('width', 110);
-                hitArea.setAttribute('height', 100);
-                hitArea.setAttribute('fill', 'transparent');
-                shapeGroup.appendChild(hitArea);
-
-                for (var b = 0; b < shape.blocks.length; b++) {
-                    var blk = shape.blocks[b];
-                    var rect = createWobblyRect(shapeX + blk[1] * cellSize, blk[0] * cellSize, cellSize, cellSize, shape.color, '#2C2C2C', 2);
-                    shapeGroup.appendChild(rect);
-                }
-                shapesGroup.appendChild(shapeGroup);
-            }
-        }
-
-        // --- Interaction Logic ---
-
-        function getSVGCoordinates(clientX, clientY) {
-            pt.x = clientX;
-            pt.y = clientY;
-            return pt.matrixTransform(svg.getScreenCTM().inverse());
-        }
-
-        function getGridPosition(screenX, screenY) {
-            // Apply the logic: we want to know what grid cell is under the "Hotspot"
-            // The hotspot is the screen position calculated by the drag logic (finger - offset)
-            var svgPos = getSVGCoordinates(screenX, screenY);
-            
-            // Grid starts at 100,100. Cell size 20.
-            // We align to center of cells for better "snap" feel
-            var x = Math.round((svgPos.x - 100 - 10) / 20);
-            var y = Math.round((svgPos.y - 100 - 10) / 20);
-            
-            if (x >= -2 && x < 12 && y >= -2 && y < 12) {
-                return { x: x, y: y };
-            }
-            return null;
-        }
-
-        function handleDragStart(e, index) {
-            if(e.cancelable) e.preventDefault();
-            
-            var clientX = e.touches ? e.touches[0].clientX : e.clientX;
-            var clientY = e.touches ? e.touches[0].clientY : e.clientY;
-
-            var shape = availableShapes[index];
-            if (!shape) return;
-
-            draggedShape = {
-                blocks: JSON.parse(JSON.stringify(shape.blocks)),
-                color: shape.color,
-                sourceIndex: index
-            };
-
-            renderShapes();
-            updateDragVisual(clientX, clientY);
-        }
-
-        function handleDragMove(e) {
-            if (!draggedShape) return;
-            if(e.cancelable) e.preventDefault();
-
-            var clientX = e.touches ? e.touches[0].clientX : e.clientX;
-            var clientY = e.touches ? e.touches[0].clientY : e.clientY;
-
-            // 1. Update the floating visual
-            updateDragVisual(clientX, clientY);
-
-            // 2. Calculate "Logical" position (offset above finger)
-            var logicY = clientY - TOUCH_OFFSET_Y;
-            
-            // 3. Check grid
-            var gridPos = getGridPosition(clientX, logicY);
-            if (gridPos) {
-                canPlace = updateGridVisuals(gridPos.x, gridPos.y, draggedShape);
-            } else {
-                canPlace = updateGridVisuals(null, null, null);
-            }
-        }
-
-        function handleDragEnd(e) {
-            if (!draggedShape) return;
-            
-            var clientX = e.changedTouches ? e.changedTouches[0].clientX : e.clientX;
-            var clientY = e.changedTouches ? e.changedTouches[0].clientY : e.clientY;
-            
-            // Use same offset for drop as we did for move
-            var logicY = clientY - TOUCH_OFFSET_Y;
-            var gridPos = getGridPosition(clientX, logicY);
-
-            if (gridPos && canPlace) {
-                for (var i = 0; i < draggedShape.blocks.length; i++) {
-                    grid[gridPos.y + draggedShape.blocks[i][0]][gridPos.x + draggedShape.blocks[i][1]] = draggedShape.color;
-                }
-                availableShapes[draggedShape.sourceIndex] = null;
-                score += draggedShape.blocks.length * 10;
-                updateScore();
-                setTimeout(checkAndClearLines, 50);
-            }
-
-            draggedShape = null;
-            dragLayer.innerHTML = '';
-            updateGridVisuals(null, null, null);
-            renderShapes();
-        }
-
-        function updateDragVisual(clientX, clientY) {
-            dragLayer.innerHTML = '';
-            
-            var size = 100;
-            var dragSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            dragSvg.setAttribute('width', size);
-            dragSvg.setAttribute('height', size);
-            dragSvg.setAttribute('viewBox', '0 0 100 100');
-            dragSvg.style.position = 'absolute';
-            dragSvg.style.overflow = 'visible';
-            
-            // Center horizontally on finger, but float vertically above
-            dragSvg.style.left = (clientX - size/2) + 'px';
-            dragSvg.style.top = (clientY - size/2 - TOUCH_OFFSET_Y) + 'px';
-            
-            var g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-            // Scale drag visual up slightly (1.5x) to make it easier to see
-            g.setAttribute('transform', 'scale(1.5)'); 
-            
-            for (var i = 0; i < draggedShape.blocks.length; i++) {
-                var b = draggedShape.blocks[i];
-                // Render at 0,0 relative to group
-                var rect = createWobblyRect(b[1] * 20, b[0] * 20, 20, 20, draggedShape.color, '#2C2C2C', 2);
-                g.appendChild(rect);
-            }
-            dragSvg.appendChild(g);
-            dragLayer.appendChild(dragSvg);
-        }
-
-        function checkAndClearLines() {
+        function checkLines() {
             var rows = [], cols = [];
-            for(var y=0;y<10;y++) { if(grid[y].every(c => c !== null)) rows.push(y); }
-            for(var x=0;x<10;x++) { if(grid.every(r => r[x] !== null)) cols.push(x); }
+            for(var y=0;y<10;y++) if(grid[y].every(c => c !== null)) rows.push(y);
+            for(var x=0;x<10;x++) if(grid.every(r => r[x] !== null)) cols.push(x);
 
             if (rows.length || cols.length) {
                 rows.forEach(y => grid[y].fill(null));
                 cols.forEach(x => { for(var y=0;y<10;y++) grid[y][x] = null; });
                 score += (rows.length + cols.length) * 100;
-                updateScore();
+                document.getElementById('score-text').textContent = score;
                 updateGridVisuals(null, null, null);
             }
             
             if (availableShapes.every(s => s === null)) {
                 availableShapes = [generateShape(), generateShape(), generateShape()];
-                renderShapes();
+                // Note: We don't call renderShapes here immediately if we are in the middle 
+                // of a function that will call it anyway, but placeShape calls renderShapes at the end.
             }
         }
 
-        function updateScore() { document.getElementById('score-text').textContent = score; }
+        // Run
+        initGame();
 
-        function onStart(e) {
-            var t = e.target.closest('.shape-piece');
-            if (t) handleDragStart(e, parseInt(t.dataset.index));
-        }
-
-        document.addEventListener('mousedown', onStart);
-        document.addEventListener('touchstart', onStart, { passive: false });
-        document.addEventListener('mousemove', handleDragMove);
-        document.addEventListener('touchmove', handleDragMove, { passive: false });
-        document.addEventListener('mouseup', handleDragEnd);
-        document.addEventListener('touchend', handleDragEnd);
-
-        availableShapes = [generateShape(), generateShape(), generateShape()];
-        initSVG();
-        renderShapes();
     </script>
 </body>
 </html>
