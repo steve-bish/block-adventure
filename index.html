@@ -5,217 +5,284 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <title>Crayon Puzzle Adventure</title>
+    <title>Block Adventure</title>
+    <link href="https://fonts.googleapis.com/css2?family=Permanent+Marker&display=swap" rel="stylesheet">
+    
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-        body { font-family: 'Comic Sans MS', cursive; background: #F5F5DC; overflow: hidden; touch-action: none; width: 100vw; height: 100vh; }
-        #game-container { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
-        #game-svg { max-width: 600px; max-height: 100vh; width: 100%; height: auto; display: block; }
-        .puzzle-piece { cursor: grab; filter: drop-shadow(2px 2px 2px rgba(0,0,0,0.1)); }
-        .puzzle-piece:active { cursor: grabbing; scale: 1.05; }
-        .target-cell { fill: #E0E0D0; stroke: #D0D0C0; }
-        #win-message { visibility: hidden; pointer-events: none; }
+        
+        body { 
+            font-family: 'Permanent Marker', cursive; 
+            background: #e0e0e0; /* Neutral background behind the paper */
+            overflow: hidden; 
+            touch-action: none; 
+            width: 100vw; 
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #stage-wrapper {
+            width: 100%;
+            height: 100%;
+            max-width: 500px; /* Constrain for tablet/desktop */
+            max-height: 90vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        svg {
+            width: 100%;
+            height: 100%;
+            filter: drop-shadow(0 10px 20px rgba(0,0,0,0.15));
+        }
+
+        .puzzle-piece { cursor: grab; }
+        .puzzle-piece:active { cursor: grabbing; }
+
+        /* Smooth fade for the whiteout rect */
+        #transition-rect {
+            transition: opacity 0.6s ease-in-out;
+        }
     </style>
 </head>
 <body>
-    <div id="game-container">
-        <svg id="game-svg" viewBox="0 0 400 600"></svg>
+
+    <div id="stage-wrapper">
+        <svg id="game-svg" viewBox="0 0 400 700" preserveAspectRatio="xMidYMid meet">
+            <defs>
+                <filter id="paper-texture">
+                    <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="2" result="noise" />
+                    <feDiffuseLighting in="noise" lighting-color="#fff" surfaceScale="1.2">
+                        <feDistantLight azimuth="45" elevation="80" />
+                    </feDiffuseLighting>
+                </filter>
+                
+                <filter id="crayon" x="-20%" y="-20%" width="140%" height="140%">
+                    <feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="3" result="noise" />
+                    <feDisplacementMap in="SourceGraphic" in2="noise" scale="2" />
+                </filter>
+            </defs>
+
+            <rect width="400" height="700" fill="#fff" filter="url(#paper-texture)" />
+
+            <g id="game-layer">
+                <text x="200" y="80" text-anchor="middle" font-size="42" fill="#222" filter="url(#crayon)">BLOCK ADVENTURE</text>
+                <g id="silhouette-group"></g>
+                <g id="pieces-group"></g>
+            </g>
+
+            <g id="confetti-layer"></g>
+
+            <g id="transition-layer">
+                <rect id="transition-rect" width="400" height="700" fill="white" opacity="0" pointer-events="none" />
+                <text id="transition-text" x="200" y="350" text-anchor="middle" font-size="50" fill="black" filter="url(#crayon)"></text>
+            </g>
+        </svg>
     </div>
 
     <script>
-        const GRID_SIZE = 25; // Size of each block in pixels
-        const OFFSET_X = 125; // Center the 6x6 grid
-        const OFFSET_Y = 200;
+        // --- Constants & Config ---
+        const GRID_SIZE = 36;
+        const OFFSET_X = 100;
+        const OFFSET_Y = 180;
+        const SNAP_RANGE = 25;
+        const TOUCH_LIFT = 60; // How high above the finger the piece floats
 
-        // Define a "Level": A silhouette and the pieces that fill it
-        const currentLevel = {
-            // A 6x6 square silhouette (coordinates relative to grid 0,0)
-            target: [
-                [0,0],[1,0],[2,0],[3,0],
-                [0,1],[1,1],[2,1],[3,1],
-                [0,2],[1,2],[2,2],[3,2],
-                [0,3],[1,3],[2,3],[3,3]
-            ],
-            pieces: [
-                { color: '#FFD93D', blocks: [[0,0],[0,1],[1,1],[1,2]] }, // Z shape
-                { color: '#6BCB77', blocks: [[0,0],[1,0],[2,0],[1,1]] }, // T shape
-                { color: '#4D96FF', blocks: [[0,0],[0,1],[0,2],[1,2]] }, // L shape
-                { color: '#FF6B9D', blocks: [[0,0],[1,0],[0,1],[1,1]] }, // Square
-                { color: '#C77DFF', blocks: [[0,0],[1,0]] }              // Mini line
-            ]
-        };
+        let currentLevel = 0;
+        let pieces = [];
+        let activePiece = null;
+        let startTouch = { x: 0, y: 0 };
+        let startPiecePos = { x: 0, y: 0 };
 
-        let piecesState = [];
-        let draggedPiece = null;
-        let dragStartMouse = { x: 0, y: 0 };
-        let dragStartPiecePos = { x: 0, y: 0 };
+        const levels = [
+            { target: [[0,0],[1,0],[0,1],[1,1]], pieces: [{c:'#FFD93D', b:[[0,0],[1,0]]}, {c:'#6BCB77', b:[[0,0],[1,0]]}]},
+            { target: [[0,0],[1,0],[2,0],[1,1]], pieces: [{c:'#4D96FF', b:[[0,0],[1,0],[2,0]]}, {c:'#FF6B9D', b:[[0,0]]}]},
+            { target: [[0,0],[1,0],[0,1],[1,1],[0,2],[1,2]], pieces: [{c:'#C77DFF', b:[[0,0],[0,1],[1,1]]}, {c:'#6BCB77', b:[[0,0],[1,0],[1,1]]}]},
+            { target: [[0,0],[1,0],[2,0],[0,1],[1,1],[2,1]], pieces: [{c:'#FFD93D', b:[[0,0],[1,0]]}, {c:'#6BCB77', b:[[0,0],[1,0]]}, {c:'#4D96FF', b:[[0,0],[1,0]]}]}
+        ];
 
+        // --- DOM Elements ---
         const svg = document.getElementById('game-svg');
+        const silGroup = document.getElementById('silhouette-group');
+        const pcsGroup = document.getElementById('pieces-group');
+        const confLayer = document.getElementById('confetti-layer');
+        const transRect = document.getElementById('transition-rect');
+        const transText = document.getElementById('transition-text');
         const pt = svg.createSVGPoint();
 
-        function init() {
-            setupFilters();
-            drawBackground();
-            drawTargetSilhouette();
-            spawnPieces();
-            setupEvents();
-        }
+        // --- Core Functions ---
 
-        function setupFilters() {
-            svg.innerHTML += `
-            <defs>
-                <filter id="crayon" x="-20%" y="-20%" width="140%" height="140%">
-                    <feTurbulence type="fractalNoise" baseFrequency="0.5" numOctaves="3" result="noise" />
-                    <feDisplacementMap in="SourceGraphic" in2="noise" scale="3" />
-                </filter>
-            </defs>`;
-        }
+        function initLevel(idx) {
+            pcsGroup.innerHTML = '';
+            silGroup.innerHTML = '';
+            pieces = [];
+            const data = levels[idx];
+            if (!data) return;
 
-        function drawBackground() {
-            const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-            bg.setAttribute('width', '400'); bg.setAttribute('height', '600');
-            bg.setAttribute('fill', '#FAFAF0');
-            svg.appendChild(bg);
-
-            const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-            title.innerHTML = "fill the shape!";
-            title.setAttribute('x', '200'); title.setAttribute('y', '80');
-            title.setAttribute('text-anchor', 'middle'); title.setAttribute('font-size', '30');
-            title.setAttribute('filter', 'url(#crayon)');
-            svg.appendChild(title);
-        }
-
-        function drawTargetSilhouette() {
-            const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-            currentLevel.target.forEach(cell => {
-                const rect = createWobblyRect(
-                    OFFSET_X + cell[0] * GRID_SIZE, 
-                    OFFSET_Y + cell[1] * GRID_SIZE, 
-                    GRID_SIZE, GRID_SIZE, '#E8E8D8', '#C0C0B0', 1
-                );
-                rect.classList.add('target-cell');
-                group.appendChild(rect);
+            // Render Silhouette
+            data.target.forEach(cell => {
+                silGroup.appendChild(drawWobblyRect(OFFSET_X + cell[0]*GRID_SIZE, OFFSET_Y + cell[1]*GRID_SIZE, GRID_SIZE, GRID_SIZE, '#f5f5f5', '#ddd', 1));
             });
-            svg.appendChild(group);
-        }
 
-        function spawnPieces() {
-            currentLevel.pieces.forEach((p, i) => {
-                // Scatter pieces randomly in margins
-                const side = i % 2 === 0 ? 30 : 300;
-                const y = 100 + (i * 80);
-                
-                const pieceObj = {
+            // Render Pieces
+            data.pieces.forEach((p, i) => {
+                const pObj = {
                     ...p,
-                    id: i,
-                    x: side + (Math.random() * 20),
-                    y: y + (Math.random() * 20),
-                    element: null
+                    x: (i % 2 === 0 ? 40 : 260) + (Math.random()*20),
+                    y: 500 + (Math.floor(i/2)*80),
+                    isSnapped: false,
+                    tx: 0, ty: 0
                 };
-                piecesState.push(pieceObj);
-                renderPiece(pieceObj);
+                pieces.push(pObj);
+                renderPiece(pObj);
             });
         }
 
-        function renderPiece(piece) {
-            if (piece.element) piece.element.remove();
-            
+        function renderPiece(p) {
             const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
             g.classList.add('puzzle-piece');
             g.setAttribute('filter', 'url(#crayon)');
-            g.style.transform = `translate(${piece.x}px, ${piece.y}px)`;
-            
-            piece.blocks.forEach(b => {
-                const r = createWobblyRect(b[0]*GRID_SIZE, b[1]*GRID_SIZE, GRID_SIZE, GRID_SIZE, piece.color, '#2C2C2C', 2);
-                g.appendChild(r);
+            g.style.transform = `translate(${p.x}px, ${p.y}px)`;
+
+            p.b.forEach(b => {
+                g.appendChild(drawWobblyRect(b[0]*GRID_SIZE, b[1]*GRID_SIZE, GRID_SIZE, GRID_SIZE, p.c, '#222', 2.5));
             });
 
-            g.addEventListener('mousedown', (e) => startDrag(e, piece));
-            g.addEventListener('touchstart', (e) => startDrag(e, piece), {passive: false});
-            
-            svg.appendChild(g);
-            piece.element = g;
+            g.addEventListener('touchstart', (e) => onStart(e, p), {passive: false});
+            g.addEventListener('mousedown', (e) => onStart(e, p));
+            pcsGroup.appendChild(g);
+            p.el = g;
         }
 
-        function createWobblyRect(x, y, w, h, fill, stroke, sw) {
-            const wob = 1.5;
-            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            const d = `M ${x+rn(wob)} ${y+rn(wob)} L ${x+w+rn(wob)} ${y+rn(wob)} L ${x+w+rn(wob)} ${y+h+rn(wob)} L ${x+rn(wob)} ${y+h+rn(wob)} Z`;
-            path.setAttribute('d', d);
-            path.setAttribute('fill', fill);
-            path.setAttribute('stroke', stroke);
-            path.setAttribute('stroke-width', sw);
-            return path;
+        function drawWobblyRect(x,y,w,h,f,s,sw) {
+            const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            const r = () => (Math.random()-0.5)*1.8;
+            p.setAttribute('d', `M ${x+r()} ${y+r()} L ${x+w+r()} ${y+r()} L ${x+w+r()} ${y+h+r()} L ${x+r()} ${y+h+r()} Z`);
+            p.setAttribute('fill', f); p.setAttribute('stroke', s); p.setAttribute('stroke-width', sw);
+            return p;
         }
-        function rn(v) { return (Math.random() - 0.5) * v; }
 
-        function startDrag(e, piece) {
+        // --- Interaction ---
+
+        function onStart(e, p) {
             if(e.cancelable) e.preventDefault();
-            draggedPiece = piece;
-            const pos = getMouseSVG(e);
-            dragStartMouse = pos;
-            dragStartPiecePos = { x: piece.x, y: piece.y };
-            // Bring to front
-            svg.appendChild(piece.element);
+            activePiece = p;
+            const m = getMouse(e);
+            startTouch = m;
+            startPiecePos = { x: p.x, y: p.y };
+            pcsGroup.appendChild(p.el); // Bring to front
         }
 
-        function setupEvents() {
-            window.addEventListener('mousemove', handleMove);
-            window.addEventListener('touchmove', handleMove, {passive: false});
-            window.addEventListener('mouseup', endDrag);
-            window.addEventListener('touchend', endDrag);
-        }
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('touchmove', onMove, {passive: false});
+        window.addEventListener('mouseup', onEnd);
+        window.addEventListener('touchend', onEnd);
 
-        function handleMove(e) {
-            if (!draggedPiece) return;
-            if(e.cancelable) e.preventDefault();
-
-            const pos = getMouseSVG(e);
-            const dx = pos.x - dragStartMouse.x;
-            const dy = pos.y - dragStartMouse.y;
-
-            draggedPiece.x = dragStartPiecePos.x + dx;
-            draggedPiece.y = dragStartPiecePos.y + dy;
+        function onMove(e) {
+            if (!activePiece) return;
+            const m = getMouse(e);
             
-            draggedPiece.element.style.transform = `translate(${draggedPiece.x}px, ${draggedPiece.y}px)`;
-        }
+            // Calculate movement + Lift piece so it's visible above finger
+            let nx = startPiecePos.x + (m.x - startTouch.x);
+            let ny = startPiecePos.y + (m.y - startTouch.y) - TOUCH_LIFT;
 
-        function endDrag() {
-            if (!draggedPiece) return;
+            // Magnetic Snap Check
+            const gx = Math.round((nx - OFFSET_X) / GRID_SIZE);
+            const gy = Math.round((ny - OFFSET_Y) / GRID_SIZE);
+            const snapX = OFFSET_X + gx * GRID_SIZE;
+            const snapY = OFFSET_Y + gy * GRID_SIZE;
 
-            // SNAP LOGIC
-            // Calculate where the "top-left" block of the piece is relative to grid
-            const gridX = Math.round((draggedPiece.x - OFFSET_X) / GRID_SIZE);
-            const gridY = Math.round((draggedPiece.y - OFFSET_Y) / GRID_SIZE);
-
-            // If close to a grid intersection, snap it
-            const snapThreshold = 15;
-            const distToSnapX = Math.abs(draggedPiece.x - (OFFSET_X + gridX * GRID_SIZE));
-            const distToSnapY = Math.abs(draggedPiece.y - (OFFSET_Y + gridY * GRID_SIZE));
-
-            if (distToSnapX < snapThreshold && distToSnapY < snapThreshold) {
-                draggedPiece.x = OFFSET_X + gridX * GRID_SIZE;
-                draggedPiece.y = OFFSET_Y + gridY * GRID_SIZE;
-                draggedPiece.element.style.transform = `translate(${draggedPiece.x}px, ${draggedPiece.y}px)`;
+            if (Math.abs(nx - snapX) < SNAP_RANGE && Math.abs(ny - snapY) < SNAP_RANGE) {
+                activePiece.x = snapX;
+                activePiece.y = snapY;
+                activePiece.tx = gx;
+                activePiece.ty = gy;
+                activePiece.isSnapped = true;
+            } else {
+                activePiece.x = nx;
+                activePiece.y = ny;
+                activePiece.isSnapped = false;
             }
+            activePiece.el.style.transform = `translate(${activePiece.x}px, ${activePiece.y}px)`;
+        }
 
-            draggedPiece = null;
+        function onEnd() {
+            if (!activePiece) return;
+            activePiece = null;
             checkWin();
         }
 
-        function getMouseSVG(e) {
+        function checkWin() {
+            const targetCells = levels[currentLevel].target;
+            const filled = new Set();
+            pieces.forEach(p => {
+                if(p.isSnapped) p.b.forEach(b => filled.add(`${p.tx+b[0]},${p.ty+b[1]}`));
+            });
+            if (targetCells.every(t => filled.has(`${t[0]},${t[1]}`))) winSequence();
+        }
+
+        // --- Visual Effects ---
+
+        function winSequence() {
+            // Confetti
+            for(let i=0; i<35; i++) {
+                const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+                c.setAttribute('r', 5);
+                c.setAttribute('fill', ['#FFD93D','#6BCB77','#4D96FF','#FF6B9D'][i%4]);
+                c.setAttribute('cx', Math.random()*400);
+                c.setAttribute('cy', -20);
+                const a = document.createElementNS('http://www.w3.org/2000/svg', 'animateTransform');
+                a.setAttribute('attributeName', 'transform'); a.setAttribute('type', 'translate');
+                a.setAttribute('from', '0 0'); a.setAttribute('to', `${(Math.random()-0.5)*100} 750`);
+                a.setAttribute('dur', (1.5 + Math.random())+'s');
+                c.appendChild(a);
+                confLayer.appendChild(c);
+            }
+
+            setTimeout(() => {
+                currentLevel++;
+                const isEnd = currentLevel >= levels.length;
+                showTransition(isEnd ? "YOU WIN!" : `LEVEL ${currentLevel + 1}`, () => {
+                    if(isEnd) currentLevel = 0;
+                    initLevel(currentLevel);
+                    confLayer.innerHTML = '';
+                });
+            }, 2000);
+        }
+
+        function showTransition(text, callback) {
+            transRect.style.opacity = "1";
+            transRect.style.pointerEvents = "all";
+            
+            setTimeout(() => {
+                transText.textContent = "";
+                let i = 0;
+                const timer = setInterval(() => {
+                    transText.textContent += text[i];
+                    i++;
+                    if (i >= text.length) {
+                        clearInterval(timer);
+                        setTimeout(() => {
+                            transRect.style.opacity = "0";
+                            transRect.style.pointerEvents = "none";
+                            transText.textContent = "";
+                            callback();
+                        }, 1000);
+                    }
+                }, 100);
+            }, 600);
+        }
+
+        function getMouse(e) {
             const ev = e.touches ? e.touches[0] : e;
             pt.x = ev.clientX; pt.y = ev.clientY;
             return pt.matrixTransform(svg.getScreenCTM().inverse());
         }
 
-        function checkWin() {
-            // Logic: Check if all target cells are covered by piece blocks
-            // Simplified for this demo: check if pieces are at correct grid coordinates
-            // In a real version, you'd map every block to the global grid.
-        }
-
-        init();
+        initLevel(0);
     </script>
 </body>
 </html>
