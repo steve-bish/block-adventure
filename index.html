@@ -10,13 +10,38 @@
     
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-        body { font-family: 'Permanent Marker', cursive; background: #fafafa; overflow: hidden; touch-action: none; width: 100vw; height: 100vh; }
         
-        #game-container { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
-        #game-svg { max-width: 600px; max-height: 100vh; width: 100%; height: auto; display: block; }
+        body { 
+            font-family: 'Permanent Marker', cursive; 
+            background: #fff; 
+            overflow: hidden; 
+            touch-action: none; 
+            width: 100vw; 
+            /* Support for mobile browser bars */
+            height: 100vh;
+            height: 100dvh; 
+        }
+        
+        #game-container { 
+            width: 100%; 
+            height: 100%; 
+            display: flex; 
+            align-items: center; 
+            justify-content: center;
+            background-color: #f0f0f0; /* Outer margin color */
+        }
 
-        .puzzle-piece { cursor: grab; filter: drop-shadow(4px 4px 3px rgba(0,0,0,0.1)); transition: transform 0.05s linear; }
-        .puzzle-piece:active { cursor: grabbing; }
+        #game-svg { 
+            width: 100%; 
+            height: 100%; 
+            /* This ensures the game scales to fit the screen without cutting off */
+            max-width: 500px; 
+            background: #fff;
+            display: block;
+            box-shadow: 0 0 20px rgba(0,0,0,0.1);
+        }
+
+        .puzzle-piece { cursor: grab; filter: drop-shadow(4px 4px 3px rgba(0,0,0,0.15)); }
         
         #overlay-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 100; }
         #transition-whiteout { position: absolute; top:0; left:0; width:100%; height:100%; background: white; opacity: 0; transition: opacity 0.8s; }
@@ -24,23 +49,21 @@
 </head>
 <body>
     <div id="game-container">
-        <svg id="game-svg" viewBox="0 0 400 600">
+        <svg id="game-svg" viewBox="0 0 400 650" preserveAspectRatio="xMidYMid meet">
             <defs>
                 <filter id="subtle-paper">
-                    <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" result="noise" />
-                    <feDiffuseLighting in="noise" lighting-color="#fff" surfaceScale="1.2">
-                        <feDistantLight azimuth="45" elevation="70" />
+                    <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="2" result="noise" />
+                    <feDiffuseLighting in="noise" lighting-color="#fff" surfaceScale="1.5">
+                        <feDistantLight azimuth="45" elevation="75" />
                     </feDiffuseLighting>
                 </filter>
-                
                 <filter id="crayon" x="-20%" y="-20%" width="140%" height="140%">
-                    <feTurbulence type="fractalNoise" baseFrequency="0.6" numOctaves="3" result="noise" />
+                    <feTurbulence type="fractalNoise" baseFrequency="0.7" numOctaves="3" result="noise" />
                     <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.5" />
                 </filter>
             </defs>
 
-            <rect width="400" height="600" fill="#fff" filter="url(#subtle-paper)" />
-            
+            <rect width="400" height="650" fill="#fff" filter="url(#subtle-paper)" />
             <g id="main-layer"></g>
             <g id="transition-layer"></g>
         </svg>
@@ -50,10 +73,11 @@
     </div>
 
     <script>
-        const GRID_SIZE = 32;
+        const GRID_SIZE = 34;
         const OFFSET_X = 100;
-        const OFFSET_Y = 180;
-        const SNAP_THRESHOLD = 25; // How close until it "jumps" to the grid
+        const OFFSET_Y = 200;
+        const SNAP_THRESHOLD = 25;
+        const DRAG_VERTICAL_OFFSET = 50; // Lifts piece 50px above finger
         
         let currentLevelIndex = 0;
         let piecesState = [];
@@ -63,17 +87,32 @@
 
         const levels = [
             {
-                target: [[0,0],[1,0],[0,1],[1,1]],
+                target: [[0,0],[1,0],[0,1],[1,1]], // Small Square
                 pieces: [
                     { color: '#FFD93D', blocks: [[0,0],[1,0]] },
                     { color: '#6BCB77', blocks: [[0,0],[1,0]] }
                 ]
             },
             {
-                target: [[0,0],[1,0],[2,0],[1,1]],
+                target: [[0,0],[1,0],[2,0],[1,1]], // T-Shape
                 pieces: [
                     { color: '#4D96FF', blocks: [[0,0],[1,0],[2,0]] },
                     { color: '#FF6B9D', blocks: [[0,0]] }
+                ]
+            },
+            {
+                target: [[0,0],[1,0],[2,0],[0,1],[0,2]], // L-Shape
+                pieces: [
+                    { color: '#C77DFF', blocks: [[0,0],[1,0],[2,0]] },
+                    { color: '#6BCB77', blocks: [[0,0],[0,1]] }
+                ]
+            },
+            {
+                target: [[0,0],[1,0],[2,0],[0,1],[1,1],[2,1]], // Rectangle
+                pieces: [
+                    { color: '#FF6B9D', blocks: [[0,0],[0,1]] },
+                    { color: '#FFD93D', blocks: [[0,0],[0,1]] },
+                    { color: '#4D96FF', blocks: [[0,0],[0,1]] }
                 ]
             }
         ];
@@ -88,33 +127,33 @@
             mainLayer.innerHTML = '';
             piecesState = [];
             const level = levels[index];
+            if (!level) return;
 
-            // Bold Handwriting Title
+            // Title
             const title = document.createElementNS('http://www.w3.org/2000/svg', 'text');
             title.innerHTML = "BLOCK ADVENTURE";
             title.setAttribute('x', '200'); title.setAttribute('y', '80');
-            title.setAttribute('text-anchor', 'middle'); 
-            title.setAttribute('font-size', '44');
-            title.setAttribute('font-weight', 'bold');
-            title.setAttribute('fill', '#1a1a1a');
+            title.setAttribute('text-anchor', 'middle'); title.setAttribute('font-size', '42');
+            title.setAttribute('fill', '#222');
             title.setAttribute('filter', 'url(#crayon)');
             mainLayer.appendChild(title);
 
-            // Target Silhouette
+            // Silhouette
             level.target.forEach(cell => {
                 const rect = createWobblyRect(
                     OFFSET_X + cell[0] * GRID_SIZE, 
                     OFFSET_Y + cell[1] * GRID_SIZE, 
-                    GRID_SIZE, GRID_SIZE, '#f5f5f5', '#ddd', 1.5
+                    GRID_SIZE, GRID_SIZE, '#f8f8f8', '#ddd', 1.5
                 );
                 mainLayer.appendChild(rect);
             });
 
+            // Pieces - Scoped to fit screen
             level.pieces.forEach((p, i) => {
                 const pieceObj = {
                     ...p, id: i,
-                    x: (i % 2 === 0 ? 40 : 270) + rn(20),
-                    y: 160 + (i * 90),
+                    x: (i % 2 === 0 ? 30 : 260) + (Math.random() * 20),
+                    y: 450 + (Math.floor(i/2) * 80), // Keep pieces at the bottom area
                     isSnapped: false,
                     targetX: 0, targetY: 0
                 };
@@ -143,7 +182,7 @@
 
         function createWobblyRect(x, y, w, h, fill, stroke, sw) {
             const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            const wob = 1.5;
+            const wob = 1.8;
             const d = `M ${x+rn(wob)} ${y+rn(wob)} L ${x+w+rn(wob)} ${y+rn(wob)} L ${x+w+rn(wob)} ${y+h+rn(wob)} L ${x+rn(wob)} ${y+h+rn(wob)} Z`;
             path.setAttribute('d', d);
             path.setAttribute('fill', fill);
@@ -162,25 +201,21 @@
             mainLayer.appendChild(piece.element); 
         }
 
-        window.addEventListener('mousemove', handleMove);
-        window.addEventListener('touchmove', handleMove, {passive: false});
-
         function handleMove(e) {
             if (!draggedPiece) return;
+            if(e.cancelable) e.preventDefault();
             const pos = getMouseSVG(e);
             
-            // Raw calculated position
+            // Apply vertical offset so user can see under their finger
             let nextX = dragStartPiecePos.x + (pos.x - dragStartMouse.x);
-            let nextY = dragStartPiecePos.y + (pos.y - dragStartMouse.y);
+            let nextY = dragStartPiecePos.y + (pos.y - dragStartMouse.y) - DRAG_VERTICAL_OFFSET;
 
-            // Satisfying Magnet Snap Logic: Check if we are near any valid grid coord
             const gx = Math.round((nextX - OFFSET_X) / GRID_SIZE);
             const gy = Math.round((nextY - OFFSET_Y) / GRID_SIZE);
             const snapX = OFFSET_X + gx * GRID_SIZE;
             const snapY = OFFSET_Y + gy * GRID_SIZE;
 
             if (Math.abs(nextX - snapX) < SNAP_THRESHOLD && Math.abs(nextY - snapY) < SNAP_THRESHOLD) {
-                // MAGNETIC JUMP: Piece snaps to grid while still being dragged
                 draggedPiece.x = snapX;
                 draggedPiece.y = snapY;
                 draggedPiece.targetX = gx;
@@ -191,10 +226,11 @@
                 draggedPiece.y = nextY;
                 draggedPiece.isSnapped = false;
             }
-
             draggedPiece.element.style.transform = `translate(${draggedPiece.x}px, ${draggedPiece.y}px)`;
         }
 
+        window.addEventListener('mousemove', handleMove);
+        window.addEventListener('touchmove', handleMove, {passive: false});
         window.addEventListener('mouseup', endDrag);
         window.addEventListener('touchend', endDrag);
 
@@ -222,20 +258,25 @@
             spawnConfetti();
             setTimeout(() => {
                 currentLevelIndex++;
-                runTransition(currentLevelIndex < levels.length ? `Level ${currentLevelIndex + 1}` : "The End");
+                if (currentLevelIndex < levels.length) {
+                    runTransition(`Level ${currentLevelIndex + 1}`);
+                } else {
+                    runTransition("YOU WIN!");
+                    currentLevelIndex = 0; // Reset for loop
+                }
             }, 1800);
         }
 
         function spawnConfetti() {
             for (let i = 0; i < 40; i++) {
                 const conf = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-                conf.setAttribute('r', 4 + Math.random() * 4);
+                conf.setAttribute('r', 5);
                 conf.setAttribute('fill', ['#FFD93D','#6BCB77','#4D96FF','#FF6B9D'][Math.floor(Math.random()*4)]);
                 conf.setAttribute('cx', Math.random() * 400);
                 conf.setAttribute('cy', -20);
                 const anim = document.createElementNS('http://www.w3.org/2000/svg', 'animateTransform');
                 anim.setAttribute('attributeName', 'transform'); anim.setAttribute('type', 'translate');
-                anim.setAttribute('from', `0 0`); anim.setAttribute('to', `${rn(150)} 700`);
+                anim.setAttribute('from', `0 0`); anim.setAttribute('to', `${rn(100)} 700`);
                 anim.setAttribute('dur', (1.5 + Math.random() * 2) + 's');
                 conf.appendChild(anim);
                 mainLayer.appendChild(conf);
@@ -247,9 +288,8 @@
             setTimeout(() => {
                 transitionLayer.innerHTML = '';
                 const textEl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-                textEl.setAttribute('x', '200'); textEl.setAttribute('y', '300');
+                textEl.setAttribute('x', '200'); textEl.setAttribute('y', '320');
                 textEl.setAttribute('text-anchor', 'middle'); textEl.setAttribute('font-size', '50');
-                textEl.setAttribute('font-family', "'Permanent Marker', cursive");
                 textEl.setAttribute('fill', '#000');
                 textEl.setAttribute('filter', 'url(#crayon)');
                 transitionLayer.appendChild(textEl);
@@ -263,7 +303,7 @@
                         setTimeout(() => {
                             whiteout.style.opacity = "0";
                             transitionLayer.innerHTML = '';
-                            if (currentLevelIndex < levels.length) initLevel(currentLevelIndex);
+                            initLevel(currentLevelIndex);
                         }, 1200);
                     }
                 }, 120);
